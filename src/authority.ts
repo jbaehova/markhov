@@ -4,6 +4,9 @@ import type { HostMessage, WireUpdate } from './protocol';
 
 export const HOST_CLIENT_ID = 'host';
 
+/** Updates kept for a client that asks for ones it missed. It applies each one as it arrives, so it rarely needs any. */
+const MAX_LOG = 500;
+
 export interface Position {
   line: number;
   character: number;
@@ -91,20 +94,39 @@ export class Authority {
    * change. A task that rewrites the document in several steps (revert,
    * then edit) reaches the client as one update instead of a flicker.
    */
-  hold(task: () => Promise<void>): Promise<void> {
+  async hold(task: () => Promise<void>): Promise<void> {
+    const release = await this.pause();
+    try {
+      await task();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Stops client pushes once the operations queued so far are done.
+   * Resolves with the function that lets them through again and sends the
+   * client the net change. Several authorities of one document can be
+   * paused together this way.
+   */
+  pause(): Promise<() => void> {
     this.holds++;
-    return new Promise((resolve) => {
-      this.enqueue(async () => {
-        this.applying = true;
-        try {
-          await task();
-        } finally {
-          this.applying = false;
-          this.holds--;
-          this.reconcile();
-          resolve();
-        }
-      });
+    return new Promise((paused) => {
+      this.enqueue(
+        () =>
+          new Promise<void>((done) => {
+            this.applying = true;
+            let released = false;
+            paused(() => {
+              if (released) return;
+              released = true;
+              this.applying = false;
+              this.holds--;
+              this.reconcile();
+              done();
+            });
+          }),
+      );
     });
   }
 
@@ -127,7 +149,7 @@ export class Authority {
       changes = changes ? changes.compose(next) : next;
     }
     if (!changes || changes.empty) {
-      this.log.push(...updates);
+      this.record(updates);
       this.post({ type: 'updates', fromVersion: version, updates });
       this.post({ type: 'pushResult', ok: true });
       return;
@@ -158,7 +180,7 @@ export class Authority {
     }
 
     this.doc = next;
-    this.log.push(...updates);
+    this.record(updates);
     this.post({ type: 'updates', fromVersion: version, updates });
     this.post({ type: 'pushResult', ok: true });
     // Picks up anything that slipped in while the edit was being applied.
@@ -182,7 +204,7 @@ export class Authority {
     const update: WireUpdate = { clientID: HOST_CLIENT_ID, changes: changes.toJSON() };
     const fromVersion = this.version;
     this.doc = changes.apply(this.doc);
-    this.log.push(update);
+    this.record([update]);
     this.post({ type: 'updates', fromVersion, updates: [update] });
   }
 
@@ -191,6 +213,12 @@ export class Authority {
     this.base = this.version + 1;
     this.log = [];
     this.post({ type: 'reset', text: this.doc.toString(), version: this.version });
+  }
+
+  /** Adds updates to the log. Outside edits alone would grow it forever, so old entries go past a limit. */
+  private record(updates: WireUpdate[]): void {
+    this.log.push(...updates);
+    if (this.log.length > MAX_LOG) this.trim(this.version - MAX_LOG / 2);
   }
 
   private trim(version: number): void {

@@ -630,7 +630,7 @@ body .cm-editor .cm-searchMatch-selected {
   border-radius: 10px;
 }
 
-/* Shown while the host does not answer and editing is paused. */
+/* Shown while editing is off: the host does not answer, or the file is read-only. */
 .mh-notice {
   position: fixed;
   left: 50%;

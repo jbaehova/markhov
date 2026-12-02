@@ -1,10 +1,16 @@
 import * as vscode from 'vscode';
 import { type MarkhovEditorProvider, VIEW_TYPE } from './editorProvider';
 
-/** How long a visible tab may go unserved before it counts as orphaned. Resolving a tab takes milliseconds. */
-const GRACE_MS = 1000;
+/**
+ * How long a visible tab may go unserved before it counts as orphaned.
+ * Resolving a tab takes milliseconds locally; a remote window first loads
+ * the document over the network.
+ */
+const GRACE_MS = vscode.env.remoteName ? 4000 : 1000;
 /** Right after activation the window may still be starting up, so the first check waits longer. */
-const STARTUP_MS = 3000;
+const STARTUP_MS = vscode.env.remoteName ? 10000 : 3000;
+
+const tabKey = (viewColumn: vscode.ViewColumn, uri: vscode.Uri) => `${viewColumn} ${uri}`;
 
 /**
  * When VS Code restarts the extension host (after an extension update, or
@@ -13,12 +19,21 @@ const STARTUP_MS = 3000;
  * edits (agents, git, the raw editor) never reach them, and typing in them
  * goes nowhere. The new host finds such tabs and reopens them in place.
  *
- * Only visible tabs are judged: a background tab restored with the window is
- * not resolved until it is shown, so it looks the same as an orphan.
+ * Only tabs that were already open when this host started can be orphans:
+ * a tab opened later is resolved by this host, however long that takes.
+ * Of those, only visible tabs are judged: a background tab restored with
+ * the window is not resolved until it is shown, so it looks the same as an
+ * orphan.
  */
 export function reopenOrphanedTabs(provider: MarkhovEditorProvider): vscode.Disposable {
-  // Each tab gets one attempt, so a tab that fails to resolve is not reopened in a loop.
-  const tried = new Set<string>();
+  const candidates = new Set<string>();
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputCustom && tab.input.viewType === VIEW_TYPE) {
+        candidates.add(tabKey(group.viewColumn, tab.input.uri));
+      }
+    }
+  }
   const notBefore = Date.now() + STARTUP_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
@@ -31,11 +46,17 @@ export function reopenOrphanedTabs(provider: MarkhovEditorProvider): vscode.Disp
         const tab = group.activeTab;
         const input = tab?.input;
         if (!tab || !(input instanceof vscode.TabInputCustom) || input.viewType !== VIEW_TYPE) continue;
+        const key = tabKey(group.viewColumn, input.uri);
+        if (!candidates.has(key)) continue;
+        if (provider.serves(input.uri, group.viewColumn)) {
+          // Resolved by this host, so it is no orphan.
+          candidates.delete(key);
+          continue;
+        }
         // Closing a dirty tab would ask to save; it is checked again once auto save or Cmd+S cleans it.
-        if (tab.isDirty || provider.serves(input.uri, group.viewColumn)) continue;
-        const key = `${group.viewColumn} ${input.uri}`;
-        if (tried.has(key)) continue;
-        tried.add(key);
+        if (tab.isDirty) continue;
+        // Each tab gets one attempt, so a tab that fails to resolve is not reopened in a loop.
+        candidates.delete(key);
         await reopen(tab, input.uri);
       }
     } catch (error) {
@@ -47,6 +68,7 @@ export function reopenOrphanedTabs(provider: MarkhovEditorProvider): vscode.Disp
 
   function schedule(): void {
     clearTimeout(timer);
+    if (!candidates.size) return;
     timer = setTimeout(() => void check(), Math.max(GRACE_MS, notBefore - Date.now()));
   }
 

@@ -12,7 +12,7 @@ const body = (html: string) => html.slice(html.indexOf('<article'), html.indexOf
 
 describe('splitFrontmatter', () => {
   it('extracts the title and strips the block', () => {
-    expect(splitFrontmatter('---\ntitle: "My Note"\ntags: [a]\n---\n# Hi\n')).toEqual({ body: '# Hi\n', title: 'My Note' });
+    expect(splitFrontmatter('---\ntitle: "My Note"\ntags: [a]\n---\n# Hi\n')).toEqual({ body: '# Hi\n', title: 'My Note', lang: null });
   });
 });
 
@@ -43,15 +43,61 @@ describe('renderDocument', () => {
     expect(html).toContain('href="file:///tmp/markhov-1.html#%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95"');
   });
 
-  it('replaces missing local images with a placeholder', async () => {
-    const html = body(await renderDocument('![gone](nope.png) ![ok](ok.png)\n', { ...options, imageExists: (src) => src === 'ok.png' }));
+  it('replaces missing local images with a placeholder and loads the rest from where they are', async () => {
+    const resolveImage = (src: string) => (src === 'ok.png' ? 'file:///notes/ok.png' : null);
+    const html = body(await renderDocument('![gone](nope.png) ![ok](ok.png)\n', { ...options, resolveImage }));
     expect(html).toContain('<span class="missing-image">gone</span>');
-    expect(html).toContain('<img src="ok.png" alt="ok">');
+    expect(html).toContain('<img src="file:///notes/ok.png" alt="ok">');
   });
 
-  it('blocks scripts in the generated page', async () => {
+  it('allows only images, styles and fonts in the generated page', async () => {
     const html = await renderDocument('<script>alert(1)</script>\n', options);
-    expect(html).toContain(`content="script-src 'none'"`);
+    expect(html).toContain(`content="default-src 'none'; img-src file: data: https: http:;`);
+  });
+
+  it('drops <meta> tags, which could move the page before it is printed', async () => {
+    const html = body(
+      await renderDocument('<meta http-equiv="refresh" content="0;url=https://example.com">\n\ntext <meta charset="x"> here\n', options),
+    );
+    expect(html).not.toContain('<meta');
+    expect(html).toContain('text  here');
+  });
+});
+
+describe('page title', () => {
+  it('ignores # lines inside code blocks', async () => {
+    expect(await renderDocument('intro\n\n```sh\n# install deps\nnpm i\n```\n', options)).toContain('<title>untitled</title>');
+  });
+
+  it('reads setext headings and leaves out link markup', async () => {
+    expect(await renderDocument('Big Title\n=========\n', options)).toContain('<title>Big Title</title>');
+    expect(await renderDocument('# [Docs](https://x.com) *today*\n', options)).toContain('<title>Docs today</title>');
+  });
+});
+
+describe('heading ids', () => {
+  it('number repeated headings and skip link targets, like GitHub', async () => {
+    const html = body(await renderDocument('## Setup\n\n## Setup\n\n## [Docs](http://x) \\*now\\*\n', options));
+    expect([...html.matchAll(/<h2 id="([^"]*)"/g)].map((m) => m[1])).toEqual(['setup', 'setup-1', 'docs-now']);
+  });
+});
+
+describe('page language', () => {
+  const lang = async (text: string) => /<html lang="([^"]+)"/.exec(await renderDocument(text, options))?.[1];
+
+  it('follows the script of the text, or the front matter', async () => {
+    expect(await lang('Hello\n')).toBe('en');
+    expect(await lang('안녕하세요\n')).toBe('ko');
+    expect(await lang('こんにちは、世界\n')).toBe('ja');
+    expect(await lang('你好，世界\n')).toBe('zh');
+    expect(await lang('---\nlang: fr\n---\nBonjour\n')).toBe('fr');
+  });
+
+  it('picks a Japanese font for Japanese, unless a font is set', async () => {
+    expect(await renderDocument('こんにちは\n', options)).toContain('"Hiragino Sans"');
+    const set = await renderDocument('こんにちは\n', { ...options, text: { fontSize: 16, lineHeight: 1.65, fontFamily: 'Georgia' } });
+    expect(set).toContain('--font: Georgia;');
+    expect(set).not.toContain('"Hiragino Sans"');
   });
 });
 

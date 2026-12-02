@@ -2,19 +2,45 @@ import { type ChangeSpec, EditorSelection } from '@codemirror/state';
 import type { Command, EditorView, KeyBinding } from '@codemirror/view';
 import { indentListItem, outdentListItem } from './lists';
 
+/** How many `char` come right before `pos` (direction -1) or from `pos` on (direction 1). */
+function runLength(text: string, pos: number, char: string, direction: 1 | -1): number {
+  let count = 0;
+  for (let i = direction > 0 ? pos : pos - 1; i >= 0 && i < text.length && text[i] === char; i += direction) count++;
+  return count;
+}
+
+/**
+ * Whether a run of `size`-long marks of this length holds the mark. For
+ * `*`, a run of 2 is bold alone and 3 is bold plus italic, so italic is on
+ * for 1 or 3 and more; other marks need just their own length.
+ */
+function holdsMark(mark: string, run: number): boolean {
+  if (mark === '*') return run === 1 || run >= 3;
+  return mark.length === 1 ? run === 1 : run >= mark.length;
+}
+
 /** Wraps each selection in `mark`, or unwraps it when it is already wrapped. */
 export function toggleInline(mark: string): Command {
   const size = mark.length;
+  const char = mark[0];
   return (view) => {
     const { state } = view;
+    const doc = state.doc;
     const wrappedOutside = (from: number, to: number) => {
-      if (state.sliceDoc(from - size, from) !== mark || state.sliceDoc(to, to + size) !== mark) return false;
-      // `*` next to `**` belongs to the bold markers, not to an italic pair.
-      if (size === 1) {
-        return state.sliceDoc(from - 2, from - 1) !== mark && state.sliceDoc(to + 1, to + 2) !== mark;
+      const line = doc.lineAt(from);
+      if (doc.lineAt(to).number !== line.number) {
+        return state.sliceDoc(from - size, from) === mark && state.sliceDoc(to, to + size) === mark;
       }
-      return true;
+      const before = runLength(line.text, from - line.from, char, -1);
+      const after = runLength(line.text, to - line.from, char, 1);
+      return holdsMark(mark, before) && holdsMark(mark, after);
     };
+    const wrappedInside = (text: string) =>
+      text.length >= size * 2 &&
+      text.startsWith(mark) &&
+      text.endsWith(mark) &&
+      holdsMark(mark, runLength(text, 0, char, 1)) &&
+      holdsMark(mark, runLength(text, text.length, char, -1));
     const transaction = state.changeByRange((range) => {
       if (wrappedOutside(range.from, range.to)) {
         return {
@@ -26,7 +52,7 @@ export function toggleInline(mark: string): Command {
         };
       }
       const text = state.sliceDoc(range.from, range.to);
-      if (text.length >= size * 2 && text.startsWith(mark) && text.endsWith(mark)) {
+      if (wrappedInside(text)) {
         return {
           changes: { from: range.from, to: range.to, insert: text.slice(size, -size) },
           range: EditorSelection.range(range.from, range.to - size * 2),

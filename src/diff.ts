@@ -168,42 +168,69 @@ export function changeSize(changes: ChangeSet): number {
   return size;
 }
 
+export interface MergeResult {
+  text: string;
+  /** One-based lines of `text` where both sides changed the same text and both versions were kept. */
+  conflicts: number[];
+}
+
 /**
  * Three-way merge: `mine` and `theirs` both started from `base`. Their
  * changes are taken as they are and mine are moved over them, the way the
  * collab protocol rebases a client's unconfirmed edits. Nothing either side
- * typed is dropped; where both changed the same text, both versions stay.
+ * typed is dropped; where both changed the same text, both versions stay
+ * and the line is reported as a conflict.
  */
-export function merge(base: string, mine: string, theirs: string): string {
+export function mergeWithConflicts(base: string, mine: string, theirs: string): MergeResult {
   const ours = diffToChanges(base, mine);
   const other = diffToChanges(base, theirs);
-  return ours.map(other).apply(Text.of(theirs.split('\n'))).toString();
+  const rebased = ours.map(other);
+  const merged = rebased.apply(Text.of(theirs.split('\n')));
+
+  const spans: [number, number][] = [];
+  ours.iterChanges((fromA, toA) => spans.push([fromA, toA]));
+  const lines = new Set<number>();
+  other.iterChanges((fromA, toA, fromB) => {
+    if (spans.some(([from, to]) => from <= toA && fromA <= to)) {
+      lines.add(merged.lineAt(rebased.mapPos(fromB, -1)).number);
+    }
+  });
+  return { text: merged.toString(), conflicts: [...lines].sort((a, b) => a - b) };
+}
+
+export function merge(base: string, mine: string, theirs: string): string {
+  return mergeWithConflicts(base, mine, theirs).text;
 }
 
 export type DiskState = 'same' | 'ours' | 'reloading' | 'outside';
 
 /**
- * What a file on disk means for its open document: the same text, a save of
- * an earlier version of it, a change VS Code is about to load because the
+ * What a file on disk means for its open document: the same text, one of
+ * our own recent saves, a change VS Code is about to load because the
  * document is clean, or an outside change VS Code will ignore because the
- * document has unsaved edits.
+ * document has unsaved edits. Only texts that were actually saved count as
+ * ours, so an outside write that goes back to an older version (git
+ * checkout, an agent undoing its edit) is still taken in.
  */
-export function classify(disk: string, current: string, dirty: boolean, recent: Iterable<string>): DiskState {
+export function classify(disk: string, current: string, dirty: boolean, saved: Iterable<string>): DiskState {
   if (disk === current) return 'same';
   if (!dirty) return 'reloading';
-  for (const text of recent) if (text === disk) return 'ours';
+  for (const text of saved) if (text === disk) return 'ours';
   return 'outside';
 }
 
 /**
- * The known text an outside write most likely started from: the one it
- * differs from least. An agent edits the file as it was last saved, so this
- * finds that save even when its watcher event was folded into the write.
+ * The text an outside write most likely started from: of the texts known to
+ * have been in the file, the one it differs from least. An agent edits the
+ * file as it was last saved, so this finds that save even when its watcher
+ * event was folded into the write. A candidate equal to the write itself is
+ * skipped: the write changed something, so it did not start from there.
  */
 export function closestBase(disk: string, candidates: Iterable<string>): string | undefined {
   let best: string | undefined;
   let bestSize = Infinity;
   for (const candidate of candidates) {
+    if (candidate === disk) continue;
     const size = changeSize(diffToChanges(candidate, disk));
     if (size < bestSize) {
       best = candidate;

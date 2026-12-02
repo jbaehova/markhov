@@ -47,4 +47,18 @@ describe('renderInline', () => {
       '<span class="mh-link" data-href="https://a.com/?q=&quot;x&quot;">site</span>',
     );
   });
+
+  it('keeps formatting out of link URLs', () => {
+    expect(renderInline('[a](https://x.com/_foo_/b_c_) [**b**](https://x.com/**y**)')).toBe(
+      '<span class="mh-link" data-href="https://x.com/_foo_/b_c_">a</span> <span class="mh-link" data-href="https://x.com/**y**"><strong>b</strong></span>',
+    );
+  });
+
+  it('reads destinations in angle brackets', () => {
+    expect(renderInline('[doc](<my file.md>)')).toBe('<span class="mh-link" data-href="my file.md">doc</span>');
+  });
+
+  it('does not let NUL characters in the text pick stashed pieces', () => {
+    expect(renderInline('a \u00000\u0000 `b`')).toBe('a \uFFFD0\uFFFD <code>b</code>');
+  });
 });

@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0 (2026-12-03)
+
+Fixes from a review of the whole extension.
+
+**Editor**
+
+- Switching between Markhov and the text editor keeps the cursor and the line at the top of the view, both ways and across window reloads. Before, Markhov always opened at the top of the document.
+- A read-only file opens in Markhov without editing, with a notice that says so. Before, each keystroke was undone without a word.
+- Links written as `[text](<my file.md>)`, with the destination in angle brackets, open. So do reference links defined that way.
+- Links in table cells keep their URL when it contains `_` or `*`.
+- A link to a heading in another file, such as `other.md#setup`, scrolls to that heading.
+- Heading links follow GitHub and the PDF: a repeated heading is `#setup-1`, and a heading with a link in it counts only the link text.
+- Cmd+I (Ctrl+I) on bold italic text removes the italic and keeps the bold, and on bold text adds italic. Before, it broke the bold.
+- Images loaded over plain http show up instead of a broken image.
+- Cmd+Shift+M (Ctrl+Shift+M) and the title bar button only apply to files ending in .md or .markdown, the ones Markhov opens. In other Markdown files the shortcut toggles the Problems panel again, and Markhov: Toggle Editor explains why it cannot open them.
+
+**Files and agents**
+
+- When an outside change and your unsaved edits change the same line, Markhov keeps both as before and now tells you which lines to check.
+- A file put back to an older version from outside, as git checkout does, is merged in. Before, it could pass for one of your own saves and be ignored.
+- With one file open in two Markhov editors, typing in either waits while an outside change is merged in.
+- If another tab becomes active in the instant Markhov reverts the document to take in an outside change, a document reverted by mistake gets its unsaved text back.
+- After an extension restart, only tabs that were open before it are reconnected, and remote windows get more time, so a tab that is just slow to load is no longer reopened.
+- Long sessions use less memory.
+
+**PDF export**
+
+- An existing PDF is only replaced once the new one is ready. Before, it was deleted first and lost if the export failed.
+- Raw HTML in the document can no longer load frames, objects or scripts, or send the page elsewhere, while it is printed.
+- Images whose path starts with `/` are found in the workspace folder, as in the editor.
+- The PDF title comes from the first level 1 heading, never from a `#` comment in a code block.
+- Japanese and Chinese documents are marked with their language and printed in a Japanese or Chinese font. A `lang` field in the front matter sets the language too.
+- Browser detection also looks in ~/Applications, on PATH and in /opt on Linux, and finds Vivaldi. `markhov.pdf.chromePath` accepts a macOS .app, and a wrong path now says so.
+- Open in Browser works with a browser that is not inside a macOS .app.
+- Export works as root in containers, where Chrome needs its sandbox off.
+- Temporary files live in a private folder that is always removed.
+
+**Security**
+
+- `markhov.pdf.chromePath` is read from user settings only, so a workspace cannot point PDF export at another program. Markhov now declares its support for Restricted Mode.
+- Links with schemes other than http, https, mailto and file ask before they open, and `command:` links never open.
+- Windows paths such as `C:\notes\a.md` in links open as files.
+
 ## 0.5.0 (2026-10-27)
 
 Markhov and the file stay in step, also while an agent edits it.
