@@ -1,9 +1,10 @@
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as vscode from 'vscode';
 import { findChrome, openInBrowser, printToPdf } from './chrome';
+import { localImage } from './images';
 import { renderDocument } from './render';
 
 const MARKDOWN_PATH = /\.(md|markdown)$/i;
@@ -14,21 +15,6 @@ function activeMarkdownUri(): vscode.Uri | undefined {
     if (MARKDOWN_PATH.test(input.uri.path) || input.uri.scheme === 'untitled') return input.uri;
   }
   return undefined;
-}
-
-/** Local image paths are checked on disk; remote and data URLs are left to the browser. */
-function localImageExists(folder: string, workspace: string | undefined): (src: string) => boolean {
-  return (src) => {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return true;
-    let path = src.split(/[?#]/)[0];
-    try {
-      path = decodeURIComponent(path);
-    } catch {
-      // Keep the path as written.
-    }
-    if (!isAbsolute(path)) return existsSync(resolve(folder, path));
-    return existsSync(path) || (!!workspace && existsSync(join(workspace, path)));
-  };
 }
 
 async function pdfTarget(document: vscode.TextDocument): Promise<vscode.Uri | undefined> {
@@ -47,11 +33,14 @@ export async function exportPdf(uri?: vscode.Uri): Promise<void> {
   }
   const config = vscode.workspace.getConfiguration('markhov.pdf');
   const editor = vscode.workspace.getConfiguration('markhov');
-  const chrome = findChrome(config.get<string>('chromePath'));
+  const configured = config.get<string>('chromePath', '').trim();
+  const chrome = findChrome(configured);
   if (!chrome) {
     const action = await vscode.window.showErrorMessage(
-      'PDF export needs Google Chrome, Chromium, Microsoft Edge or Brave.',
-      'Set Browser Path',
+      configured
+        ? `The browser set in markhov.pdf.chromePath was not found: ${configured}`
+        : 'PDF export needs Google Chrome, Chromium, Microsoft Edge, Brave or Vivaldi.',
+      configured ? 'Change Browser Path' : 'Set Browser Path',
     );
     if (action) void vscode.commands.executeCommand('workbench.action.openSettings', 'markhov.pdf.chromePath');
     return;
@@ -62,7 +51,10 @@ export async function exportPdf(uri?: vscode.Uri): Promise<void> {
   if (!target) return;
   const name = basename(target.fsPath);
   const folder = document.uri.scheme === 'file' ? dirname(document.uri.fsPath) : dirname(target.fsPath);
-  const htmlFile = join(tmpdir(), `markhov-${Date.now()}.html`);
+  // Everything Chrome reads and writes stays in a private folder; the PDF next to the file is only replaced once the new one exists.
+  const work = mkdtempSync(join(tmpdir(), 'markhov-'));
+  const htmlFile = join(work, 'page.html');
+  const pdfFile = join(work, 'page.pdf');
 
   try {
     await vscode.window.withProgress(
@@ -73,7 +65,7 @@ export async function exportPdf(uri?: vscode.Uri): Promise<void> {
           selfUrl: pathToFileURL(htmlFile).href,
           pageSize: config.get<'A4' | 'Letter'>('pageSize', 'A4'),
           fallbackTitle: basename(document.uri.path).replace(MARKDOWN_PATH, ''),
-          imageExists: localImageExists(folder, vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath),
+          resolveImage: localImage(folder, vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath),
           text: {
             fontSize: editor.get('fontSize', 16),
             lineHeight: editor.get('lineHeight', 1.65),
@@ -81,14 +73,15 @@ export async function exportPdf(uri?: vscode.Uri): Promise<void> {
           },
         });
         writeFileSync(htmlFile, html);
-        await printToPdf(chrome, htmlFile, target.fsPath);
+        await printToPdf(chrome, htmlFile, pdfFile, join(work, 'profile'));
+        copyFileSync(pdfFile, target.fsPath);
       },
     );
   } catch (error) {
     void vscode.window.showErrorMessage(`PDF export failed: ${error instanceof Error ? error.message : String(error)}`);
     return;
   } finally {
-    rmSync(htmlFile, { force: true });
+    rmSync(work, { recursive: true, force: true });
   }
 
   const open = config.get<'browser' | 'default' | 'none'>('open', 'none');

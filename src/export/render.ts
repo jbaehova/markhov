@@ -2,13 +2,19 @@ import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import type { Parser } from '@lezer/common';
 import { highlightCode } from '@lezer/highlight';
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type Token } from 'markdown-it';
 import { codeHighlight } from '../../webview/highlight';
 import { escapeHtml } from '../../webview/inline';
-import { slugify } from '../../webview/slug';
+import { headingIds } from '../../webview/slug';
 import printCss from './print.css';
 
 const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+const META = /<meta\b[^>]*>/gi;
+/**
+ * The page may show local and remote images, styles and fonts, and nothing
+ * else: no scripts, frames, objects or forms from raw HTML in the document.
+ */
+const CSP = "default-src 'none'; img-src file: data: https: http:; style-src file: 'unsafe-inline'; font-src file: data: https:";
 const FENCE_INFO = /^[ \t]*(?:`{3,}|~{3,})[ \t]*([^\s`{]+)/gm;
 
 export interface RenderOptions {
@@ -19,8 +25,8 @@ export interface RenderOptions {
   pageSize: 'A4' | 'Letter';
   /** Title when the document has neither front matter nor an H1. */
   fallbackTitle: string;
-  /** Lets the caller report local images that do not exist, so they render as a placeholder. */
-  imageExists?: (src: string) => boolean;
+  /** Turns an image source into the URL to load, or null for a missing local image, which renders as a placeholder. */
+  resolveImage?: (src: string) => string | null;
   /** The editor's text settings, so the PDF reads like the editor. */
   text?: { fontSize: number; lineHeight: number; fontFamily: string };
 }
@@ -29,11 +35,12 @@ export interface RenderOptions {
 const LEAF_BLOCKS = new Set(['paragraph_open', 'heading_open', 'fence', 'code_block', 'hr', 'html_block', 'table_open']);
 const BLANK_LINE = /^[\s>]*$/;
 
-export function splitFrontmatter(text: string): { body: string; title: string | null } {
+export function splitFrontmatter(text: string): { body: string; title: string | null; lang: string | null } {
   const match = FRONTMATTER.exec(text);
-  if (!match) return { body: text, title: null };
-  const title = /^title:[ \t]*(.+?)[ \t]*$/m.exec(match[1])?.[1].replace(/^(['"])(.*)\1$/, '$2') ?? null;
-  return { body: text.slice(match[0].length), title };
+  if (!match) return { body: text, title: null, lang: null };
+  const field = (name: string) =>
+    new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'm').exec(match[1])?.[1].replace(/^(['"])(.*)\1$/, '$2') ?? null;
+  return { body: text.slice(match[0].length), title: field('title'), lang: field('lang') };
 }
 
 /** Loads the parsers for every fenced code language used in the document. */
@@ -115,15 +122,20 @@ function createRenderer(parsers: Map<string, Parser>, options: RenderOptions) {
 
   // Heading ids for `#anchor` links.
   md.core.ruler.after('inline', 'markhov-anchors', (state) => {
-    const used = new Map<string, number>();
-    state.tokens.forEach((token, i) => {
-      if (token.type !== 'heading_open') return;
-      const text = (state.tokens[i + 1].children ?? []).map((c) => (c.type === 'text' || c.type === 'code_inline' ? c.content : '')).join('');
-      const slug = slugify(text);
-      const count = used.get(slug) ?? 0;
-      used.set(slug, count + 1);
-      token.attrSet('id', count ? `${slug}-${count}` : slug);
-    });
+    const headings = state.tokens.flatMap((token, i) => (token.type === 'heading_open' ? [[token, state.tokens[i + 1]] as const] : []));
+    const ids = headingIds(headings.map(([, inline]) => inlineText(inline)));
+    headings.forEach(([token], i) => token.attrSet('id', ids[i]));
+  });
+
+  // Raw HTML stays, but <meta> could reload the page or send it elsewhere before it is printed.
+  md.core.ruler.push('markhov-meta', (state) => {
+    const strip = (token: Token) => {
+      if (token.type === 'html_block' || token.type === 'html_inline') token.content = token.content.replace(META, '');
+    };
+    for (const token of state.tokens) {
+      strip(token);
+      token.children?.forEach(strip);
+    }
   });
 
   // Blank lines take a line of space each, as in the editor, instead of
@@ -152,8 +164,10 @@ function createRenderer(parsers: Map<string, Parser>, options: RenderOptions) {
   const renderImage = md.renderer.rules.image!;
   md.renderer.rules.image = (tokens, i, opts, env, self) => {
     const src = tokens[i].attrGet('src');
-    if (typeof src === 'string' && options.imageExists && !options.imageExists(src)) {
-      return `<span class="missing-image">${escapeHtml(tokens[i].content || src)}</span>`;
+    if (typeof src === 'string' && options.resolveImage) {
+      const url = options.resolveImage(src);
+      if (url === null) return `<span class="missing-image">${escapeHtml(tokens[i].content || src)}</span>`;
+      tokens[i].attrSet('src', url);
     }
     return renderImage(tokens, i, opts, env, self);
   };
@@ -168,30 +182,56 @@ function createRenderer(parsers: Map<string, Parser>, options: RenderOptions) {
   return md;
 }
 
-function firstHeading(markdown: string): string | null {
-  const match = /^#[ \t]+(.+?)[ \t#]*$/m.exec(markdown);
-  return match ? match[1].replace(/[*_`~]/g, '') : null;
+/** The text of a heading or paragraph without its markup, as GitHub reads it for anchors and titles. */
+function inlineText(inline: Token | undefined): string {
+  return (inline?.children ?? [])
+    .map((c) => (c.type === 'text' || c.type === 'text_special' || c.type === 'code_inline' ? c.content : ''))
+    .join('');
+}
+
+/** Text of the first level 1 heading, ATX or setext; `#` lines in code blocks are not headings. */
+function firstHeading(tokens: Token[]): string | null {
+  const index = tokens.findIndex((token) => token.type === 'heading_open' && token.tag === 'h1');
+  const text = index >= 0 ? inlineText(tokens[index + 1]).trim() : '';
+  return text || null;
+}
+
+/** Fonts for Japanese and Chinese text, whose characters look wrong in a Korean font. */
+const CJK_FONTS: Record<string, string> = {
+  ja: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif',
+  zh: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", sans-serif',
+};
+
+/** The document's language for the page: front matter `lang`, else guessed from its script. */
+export function documentLang(body: string, frontmatterLang: string | null): string {
+  if (frontmatterLang && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(frontmatterLang)) return frontmatterLang;
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(body)) return 'ja';
+  if (/\p{Script=Hangul}/u.test(body)) return 'ko';
+  if (/\p{Script=Han}/u.test(body)) return 'zh';
+  return 'en';
 }
 
 /** Renders a Markdown document into a standalone, print-ready HTML page. */
 export async function renderDocument(text: string, options: RenderOptions): Promise<string> {
-  const { body, title } = splitFrontmatter(text.replace(/\r\n?/g, '\n'));
+  const { body, title, lang: frontmatterLang } = splitFrontmatter(text.replace(/\r\n?/g, '\n'));
   const parsers = await loadParsers(body);
-  const content = createRenderer(parsers, options).render(body);
-  const pageTitle = title ?? firstHeading(body) ?? options.fallbackTitle;
-  const lang = /[가-힣]/.test(body) ? 'ko' : 'en';
+  const md = createRenderer(parsers, options);
+  const env = {};
+  const tokens = md.parse(body, env);
+  const content = md.renderer.render(tokens, md.options, env);
+  const pageTitle = title ?? firstHeading(tokens) ?? options.fallbackTitle;
+  const lang = documentLang(body, frontmatterLang);
   const settings = options.text;
+  const userFont = settings?.fontFamily.trim() ? settings.fontFamily.replace(/[<>{};]/g, '') : '';
+  const font = userFont || CJK_FONTS[lang.slice(0, 2).toLowerCase()];
   // 16px in the editor prints as 10.5pt.
-  const typography = settings
-    ? `:root { --size: ${((10.5 * settings.fontSize) / 16).toFixed(2)}pt; --line: ${settings.lineHeight};${
-        settings.fontFamily.trim() ? ` --font: ${settings.fontFamily.replace(/[<>{};]/g, '')};` : ''
-      } }`
-    : '';
+  const size = settings ? ` --size: ${((10.5 * settings.fontSize) / 16).toFixed(2)}pt; --line: ${settings.lineHeight};` : '';
+  const typography = size || font ? `:root {${size}${font ? ` --font: ${font};` : ''} }` : '';
   return `<!DOCTYPE html>
-<html lang="${lang}">
+<html lang="${escapeHtml(lang)}">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="script-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="${CSP}">
 <base href="${escapeHtml(options.baseUrl)}">
 <title>${escapeHtml(pageTitle)}</title>
 <style>
