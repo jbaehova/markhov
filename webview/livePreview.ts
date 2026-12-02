@@ -142,7 +142,8 @@ function link(b: Builder, node: SyntaxNode): void {
   // A bare `[text]` is not a link unless it has a destination or a reference label.
   if (marks.length < 2 || (!url && !label)) return;
   const [open, close] = marks;
-  const href = url ? b.slice(url.from, url.to) : '';
+  // `[text](<my file.md>)`: the angle brackets only let the destination contain spaces.
+  const href = url ? b.slice(url.from, url.to).replace(/^<(.*)>$/s, '$1') : '';
   // `[text][ref]` is resolved against its definition when clicked.
   const ref = label ? b.slice(label.from + 1, label.to - 1) || b.slice(open.to, close.from) : '';
   b.mark(open.to, close.from, 'mh-link', href ? { 'data-href': href } : { 'data-ref': ref });

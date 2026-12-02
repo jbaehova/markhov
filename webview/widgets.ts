@@ -107,7 +107,8 @@ export function imageCandidates(src: string, resources: Resources): string[] {
   if (path.startsWith('<') && path.endsWith('>')) path = path.slice(1, -1);
   if (!path) return [];
   if (/^(?:https?:|data:|blob:)/i.test(path)) return [path];
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return [];
+  // Other schemes cannot load here; a single letter is a Windows drive, not a scheme.
+  if (/^[a-z][a-z0-9+.-]+:/i.test(path)) return [];
 
   const resolve = (relative: string, base: string | null) => {
     if (!base) return null;
