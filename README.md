@@ -39,7 +39,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>⚡ Opens only when you ask</h3>
-      <p>Markdown files keep opening in the normal text editor. Press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> to switch the current tab to Markhov in place, and press it again to go back. Unsaved changes come along.</p>
+      <p>Markdown files keep opening in the normal text editor. Press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> to switch the current tab to Markhov in place, and press it again to go back. Unsaved changes, the cursor and the scroll position come along.</p>
     </td>
   </tr>
   <tr>
@@ -117,7 +117,7 @@ You can also right-click a Markdown file in the Explorer and choose **Open with 
 
 Click a checkbox to toggle it, or click a table cell to edit its source.
 
-The <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> binding only applies while a Markdown editor has focus; everywhere else it still toggles the Problems panel. You can change it in Keyboard Shortcuts by searching for `markhov.toggle`.
+The <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> binding only applies while a `.md` or `.markdown` file has focus; everywhere else it still toggles the Problems panel. You can change it in Keyboard Shortcuts by searching for `markhov.toggle`.
 
 ### Lists
 
@@ -132,11 +132,11 @@ Lists behave the way you expect from Notion, Bear or Typora:
 
 ## PDF export
 
-Click the PDF icon in the editor title bar, or run **Markhov: Export to PDF** from the Command Palette or the Explorer context menu. The PDF is saved next to the Markdown file with the same name, including any unsaved edits.
+Click the PDF icon in the editor title bar, or run **Markhov: Export to PDF** from the Command Palette or the Explorer context menu. The PDF is saved next to the Markdown file with the same name, including any unsaved edits. A PDF already there is replaced once the new one is ready.
 
 The PDF keeps the editor's layout, blank lines included, and follows the font size, line height and font settings.
 
-Export uses a Chromium-based browser in the background (Google Chrome, Chromium, Microsoft Edge or Brave), which gives the same text rendering as a browser and full support for every language, tables and code highlighting. No browser window opens. If your browser is installed in an unusual place, set `markhov.pdf.chromePath`.
+Export uses a Chromium-based browser in the background (Google Chrome, Chromium, Microsoft Edge, Brave or Vivaldi), which gives the same text rendering as a browser and full support for every language, tables and code highlighting. No browser window opens, and raw HTML in the document cannot run scripts or load frames while it prints. If your browser is installed in an unusual place, set `markhov.pdf.chromePath` in your user settings.
 
 ## Settings
 
@@ -152,12 +152,14 @@ Right-click anywhere in the editor to change how the page looks or how PDFs are 
 | `markhov.fontFamily` | system font | Font family for body text. |
 | `markhov.pdf.pageSize` | `A4` | `A4` or `Letter`. |
 | `markhov.pdf.open` | `none` | Open the PDF after exporting: `none`, `default` (system PDF app) or `browser`. |
-| `markhov.pdf.chromePath` | detected | Path to the browser used for PDF export. |
+| `markhov.pdf.chromePath` | detected | Path to the browser used for PDF export, or its `.app` on macOS. Read from user settings only. |
 
 ## Good to know
 
 - A single line break is shown as a line break, and PDF export keeps it that way. Some other renderers, such as GitHub, join such lines into one paragraph.
 - With Remote SSH, WSL or containers, PDF export needs a browser on the remote machine.
+- Markhov opens files whose names end in `.md` or `.markdown`. A read-only file opens without editing.
+- Cmd+click opens web, mail and file links right away. Links with other schemes ask first.
 
 ## Development
 
