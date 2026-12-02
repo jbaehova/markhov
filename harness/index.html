@@ -21,6 +21,9 @@
             type: 'init', text, version: 0,
             config: { fontSize: 16, lineHeight: 1.65, maxWidth: 720, fontFamily: '', colors: 'bear', appearance: params.get('appearance') || 'auto' },
             resources: { baseUri: new URL('./', location.href).href, workspaceUri: new URL('../', location.href).href },
+            // ?top=40 starts scrolled to line 40 with the cursor there; ?readOnly shows a file that cannot be written.
+            position: params.has('top') ? { anchor: { line: +params.get('top'), character: 0 }, head: { line: +params.get('top'), character: 0 }, top: +params.get('top') } : null,
+            readOnly: params.has('readOnly'),
           });
         });
       } else if (message.type === 'push') {

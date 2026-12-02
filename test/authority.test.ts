@@ -186,4 +186,47 @@ describe('Authority', () => {
     expect(document.text).toBe('# one\ntwo\nthree\n');
     expect(client.state.doc.toString()).toBe(document.text);
   });
+
+  it('pauses several authorities of one document together', async () => {
+    const document = new FakeDocument('one\n');
+    const inboxes: HostMessage[][] = [[], []];
+    const authorities = inboxes.map((inbox) => new Authority(document, (m) => inbox.push(m)));
+    const releases = await Promise.all(authorities.map((a) => a.pause()));
+    document.text = 'one\ntwo\n';
+    authorities.forEach((a) => a.documentChanged());
+    // Nothing reaches either client while paused.
+    await Promise.resolve();
+    expect(inboxes.flat()).toHaveLength(0);
+    releases.forEach((release) => release());
+    await Promise.all(authorities.map((a) => a.idle()));
+    for (const inbox of inboxes) expect(inbox.filter((m) => m.type === 'updates')).toHaveLength(1);
+  });
+
+  it('keeps a bounded log of outside edits', async () => {
+    const { document, authority, client, deliver } = setup('');
+    for (let i = 0; i < 1200; i++) {
+      document.text += `${i}\n`;
+      authority.documentChanged();
+      await authority.idle();
+    }
+    await deliver();
+    expect(authority.version).toBe(1200);
+    expect((authority as unknown as { log: unknown[] }).log.length).toBeLessThanOrEqual(500);
+    expect(client.state.doc.toString()).toBe(document.text);
+  });
+
+  it('sends the whole text to a client that fell behind the log', async () => {
+    const document = new FakeDocument('');
+    const inbox: HostMessage[] = [];
+    const authority = new Authority(document, (m) => inbox.push(m));
+    for (let i = 0; i < 600; i++) {
+      document.text += `${i}\n`;
+      authority.documentChanged();
+      await authority.idle();
+    }
+    inbox.length = 0;
+    authority.pull(0);
+    await authority.idle();
+    expect(inbox.map((m) => m.type)).toEqual(['reset']);
+  });
 });

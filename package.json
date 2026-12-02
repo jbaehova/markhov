@@ -38,6 +38,15 @@
     "export pdf"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Everything works. PDF export reads its browser path from user settings only, never from the workspace.",
+      "restrictedConfigurations": [
+        "markhov.pdf.chromePath"
+      ]
+    }
+  },
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
@@ -394,7 +403,7 @@
         "command": "markhov.toggle",
         "key": "ctrl+shift+m",
         "mac": "cmd+shift+m",
-        "when": "editorTextFocus && editorLangId == markdown && !isInDiffEditor"
+        "when": "editorTextFocus && editorLangId == markdown && resourceExtname =~ /^\\.(md|markdown)$/i && !isInDiffEditor"
       },
       {
         "command": "markhov.toggle",
@@ -407,7 +416,7 @@
       "editor/title": [
         {
           "command": "markhov.openEditor",
-          "when": "resourceLangId == markdown && activeEditor == workbench.editors.files.textFileEditor && !isInDiffEditor",
+          "when": "resourceLangId == markdown && resourceExtname =~ /^\\.(md|markdown)$/i && activeEditor == workbench.editors.files.textFileEditor && !isInDiffEditor",
           "group": "navigation"
         },
         {
@@ -429,7 +438,7 @@
       "explorer/context": [
         {
           "command": "markhov.openWith",
-          "when": "resourceLangId == markdown",
+          "when": "resourceExtname =~ /^\\.(md|markdown)$/i",
           "group": "navigation"
         },
         {
@@ -1093,7 +1102,8 @@
         "markhov.pdf.chromePath": {
           "type": "string",
           "default": "",
-          "description": "Path to a Chrome, Chromium, Edge or Brave executable used for PDF export. Leave empty to detect it automatically."
+          "scope": "machine",
+          "description": "Path to a Chrome, Chromium, Edge, Brave or Vivaldi executable (or, on macOS, its .app) used for PDF export. Leave empty to detect it automatically. Only user settings are read, so a workspace cannot point it at another program."
         }
       }
     }

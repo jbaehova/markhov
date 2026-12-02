@@ -6,12 +6,12 @@ import { languages } from '@codemirror/language-data';
 import { search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorSelection, EditorState, type Extension, Prec } from '@codemirror/state';
 import { drawSelection, dropCursor, EditorView, keymap } from '@codemirror/view';
-import type { MarkhovConfig, Resources } from '../src/protocol';
+import type { LinePosition, MarkhovConfig, Resources, ViewPosition } from '../src/protocol';
 import { formattingKeymap } from './commands';
 import { Frontmatter } from './frontmatter';
 import { codeHighlight } from './highlight';
 import { onHostMessage, post } from './host';
-import { linkHandling, trackModifier } from './links';
+import { linkHandling, revealLine, scrollToAnchor, trackModifier } from './links';
 import {
   breakListItem,
   continueListItem,
@@ -30,24 +30,77 @@ const sync = new SyncClient();
 let view: EditorView | null = null;
 let resources: Resources = { baseUri: null, workspaceUri: null };
 
-/** Editing pauses while the host does not answer, so nothing is typed that would never reach the file. */
+/**
+ * Editing pauses while the host does not answer, so nothing is typed that
+ * would never reach the file, and stays off for a file that cannot be written.
+ */
 const editing = new Compartment();
 const paused = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 let connected = true;
+let readOnly = false;
 
 const notice = document.createElement('div');
 notice.className = 'mh-notice';
 notice.hidden = true;
-notice.textContent = `Markhov lost its connection to VS Code, so editing is paused. Press ${
-  /Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl'
-}+Shift+M twice to reconnect.`;
 document.body.append(notice);
+
+const editable = () => connected && !readOnly;
+
+function updateEditing(): void {
+  const text = !connected
+    ? `Markhov lost its connection to VS Code, so editing is paused. Press ${
+        /Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl'
+      }+Shift+M twice to reconnect.`
+    : readOnly
+      ? 'This file is read-only, so Markhov shows it without editing.'
+      : '';
+  notice.textContent = text;
+  notice.hidden = !text;
+  view?.dispatch({ effects: editing.reconfigure(editable() ? [] : paused) });
+}
 
 sync.onConnection = (value) => {
   connected = value;
-  notice.hidden = value;
-  view?.dispatch({ effects: editing.reconfigure(value ? [] : paused) });
+  updateEditing();
 };
+
+/** Where the cursor is and which line is at the top, for the host to carry over to the text editor. */
+function currentPosition(view: EditorView): ViewPosition {
+  const doc = view.state.doc;
+  const at = (pos: number): LinePosition => {
+    const line = doc.lineAt(pos);
+    return { line: line.number - 1, character: pos - line.from };
+  };
+  const { anchor, head } = view.state.selection.main;
+  const block = view.lineBlockAtHeight(view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+  return { anchor: at(anchor), head: at(head), top: doc.lineAt(Math.min(block.from, doc.length)).number - 1 };
+}
+
+let positionTimer: ReturnType<typeof setTimeout> | undefined;
+function reportPosition(): void {
+  clearTimeout(positionTimer);
+  positionTimer = setTimeout(() => {
+    if (view) post({ type: 'position', position: currentPosition(view) });
+  }, 150);
+}
+
+const positionTracking = EditorView.updateListener.of((update) => {
+  if (update.selectionSet) reportPosition();
+});
+
+/** Puts the cursor and scroll position back where Markhov or the text editor left them. */
+function restorePosition(view: EditorView, position: ViewPosition): void {
+  const doc = view.state.doc;
+  const line = (n: number) => doc.line(Math.min(Math.max(n + 1, 1), doc.lines));
+  const offset = ({ line: n, character }: LinePosition) => {
+    const target = line(n);
+    return target.from + Math.min(Math.max(character, 0), target.length);
+  };
+  view.dispatch({
+    selection: EditorSelection.single(offset(position.anchor), offset(position.head)),
+    effects: position.top > 0 ? EditorView.scrollIntoView(line(position.top).from, { y: 'start', yMargin: 0 }) : [],
+  });
+}
 
 const compositionRefresh = EditorView.domEventHandlers({
   compositionend(_event, view) {
@@ -58,7 +111,8 @@ const compositionRefresh = EditorView.domEventHandlers({
 
 function extensions(version: number): Extension[] {
   return [
-    editing.of(connected ? [] : paused),
+    editing.of(editable() ? [] : paused),
+    positionTracking,
     sync.extension(version),
     resourcesFacet.of(resources),
     focusTracking,
@@ -113,9 +167,13 @@ onHostMessage((message) => {
     case 'init':
       applyConfig(message.config);
       resources = message.resources;
+      readOnly = message.readOnly;
       view?.destroy();
       view = new EditorView({ state: createState(message.text, message.version), parent: root });
       sync.view = view;
+      updateEditing();
+      if (message.position) restorePosition(view, message.position);
+      view.scrollDOM.addEventListener('scroll', reportPosition, { passive: true });
       // Exposed for the browser test harness.
       (window as { markhovView?: EditorView }).markhovView = view;
       if (document.hasFocus()) view.focus();
@@ -134,6 +192,16 @@ onHostMessage((message) => {
       break;
     case 'config':
       applyConfig(message.config);
+      break;
+    case 'readOnly':
+      readOnly = true;
+      updateEditing();
+      break;
+    case 'revealAnchor':
+      if (view) scrollToAnchor(view, message.anchor);
+      break;
+    case 'revealLine':
+      if (view) revealLine(view, message.line);
       break;
   }
 });

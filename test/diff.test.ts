@@ -1,6 +1,6 @@
 import { Text } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
-import { classify, closestBase, diffToChanges, merge } from '../src/diff';
+import { classify, closestBase, diffToChanges, merge, mergeWithConflicts } from '../src/diff';
 
 const doc = (text: string) => Text.of(text.split('\n'));
 const apply = (a: string, b: string) => diffToChanges(a, b).apply(doc(a)).toString();
@@ -78,6 +78,16 @@ describe('merge', () => {
   it('is the outside text when nothing is unsaved', () => {
     expect(merge('one\n', 'one\n', 'two\n')).toBe('two\n');
   });
+
+  it('reports the lines both sides changed', () => {
+    const result = mergeWithConflicts('a\nb\nc\nd\n', 'a\nB1\nc\nd\n', 'a\nB2\nc\nD\n');
+    expect(result.text).toBe('a\nB2B1\nc\nD\n');
+    expect(result.conflicts).toEqual([2]);
+  });
+
+  it('reports nothing when the changes are apart', () => {
+    expect(mergeWithConflicts('a\nb\nc\n', 'A\nb\nc\n', 'a\nb\nC\n').conflicts).toEqual([]);
+  });
 });
 
 describe('classify', () => {
@@ -86,6 +96,11 @@ describe('classify', () => {
     expect(classify('a', 'b', false, [])).toBe('reloading');
     expect(classify('a', 'ab', true, ['a', 'ab'])).toBe('ours');
     expect(classify('agent', 'ab', true, ['a', 'ab'])).toBe('outside');
+  });
+
+  it('takes a write back to an older version as an outside change', () => {
+    // Typed past the last save, then `git checkout` put the original back.
+    expect(classify('original\n', 'saved, typed\n', true, ['saved\n'])).toBe('outside');
   });
 });
 
@@ -99,5 +114,14 @@ describe('closestBase', () => {
     expect(base).toBe(saved);
     // With the right base, the saved text is not merged in twice.
     expect(merge(base!, 'title\nhello world\n', disk)).toBe('title\nhello world\nagent line\n');
+  });
+
+  it('does not take the outside text itself as its base', () => {
+    // The file went back to its first version; it started from the last save, not from itself.
+    const original = 'one\n';
+    const saved = 'one\ntwo\n';
+    const base = closestBase(original, [original, saved]);
+    expect(base).toBe(saved);
+    expect(merge(base!, 'one\ntwo\nthree\n', original)).toBe('one\nthree\n');
   });
 });

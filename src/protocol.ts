@@ -24,17 +24,43 @@ export interface Resources {
   workspaceUri: string | null;
 }
 
+/** A place in the document as VS Code counts it: zero-based line and UTF-16 column. */
+export interface LinePosition {
+  line: number;
+  character: number;
+}
+
+/** Where the cursor is and which line is at the top of the view, carried between Markhov and the text editor. */
+export interface ViewPosition {
+  anchor: LinePosition;
+  head: LinePosition;
+  /** Zero-based line shown at the top of the view. */
+  top: number;
+}
+
 export type HostMessage =
-  | { type: 'init'; text: string; version: number; config: MarkhovConfig; resources: Resources }
+  | {
+      type: 'init';
+      text: string;
+      version: number;
+      config: MarkhovConfig;
+      resources: Resources;
+      position: ViewPosition | null;
+      readOnly: boolean;
+    }
   | { type: 'updates'; fromVersion: number; updates: WireUpdate[] }
   | { type: 'pushResult'; ok: boolean }
   | { type: 'reset'; text: string; version: number }
-  | { type: 'config'; config: MarkhovConfig };
+  | { type: 'config'; config: MarkhovConfig }
+  | { type: 'readOnly' }
+  | { type: 'revealAnchor'; anchor: string }
+  | { type: 'revealLine'; line: number };
 
 export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'push'; version: number; updates: WireUpdate[] }
   | { type: 'pull'; version: number }
   | { type: 'focus'; focused: boolean }
+  | { type: 'position'; position: ViewPosition }
   | { type: 'openLink'; href: string }
   | { type: 'error'; message: string };

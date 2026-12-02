@@ -101,6 +101,23 @@ exports.run = async function run() {
     assert.deepEqual(errors, []);
   });
 
+  await check('cursor and scroll position come along when switching', async () => {
+    await vscode.commands.executeCommand('markhov.toggle');
+    await waitFor('text tab', () => isText(activeInput()));
+    const text = vscode.window.activeTextEditor;
+    const spot = new vscode.Position(30, 2);
+    text.selection = new vscode.Selection(spot, spot);
+    const ready = (await vscode.commands.executeCommand('markhov._diagnostics')).ready;
+    await vscode.commands.executeCommand('markhov.toggle');
+    await waitFor('Markhov tab', () => isMarkhov(activeInput()));
+    await waitFor('webview ready', async () => (await vscode.commands.executeCommand('markhov._diagnostics')).ready > ready);
+    // The webview reports where it put the cursor shortly after it starts.
+    await sleep(800);
+    await vscode.commands.executeCommand('markhov.toggle');
+    await waitFor('text editor', () => vscode.window.activeTextEditor?.document.uri.toString() === uri.toString());
+    await waitFor('cursor restored', () => vscode.window.activeTextEditor.selection.active.isEqual(spot), 3000);
+  });
+
   await check('Export to PDF writes a PDF next to the file', async () => {
     await vscode.workspace.getConfiguration('markhov.pdf').update('open', 'none', vscode.ConfigurationTarget.Global);
     const pdf = uri.fsPath.replace(/\.md$/, '.pdf');
